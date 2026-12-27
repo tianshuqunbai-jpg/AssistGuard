@@ -1,0 +1,63 @@
+plugins {
+    id 'com.android.application'
+}
+
+def keystorePropsFile = rootProject.file('keystore.properties')
+def keystoreProps = new Properties()
+if (keystorePropsFile.exists()) {
+    keystorePropsFile.withInputStream { keystoreProps.load(it) }
+}
+
+android {
+    namespace 'io.github.assistguard'
+    compileSdk 36
+    buildToolsVersion '36.0.0'
+
+    defaultConfig {
+        applicationId 'io.github.assistguard'
+        minSdk 28
+        targetSdk 35
+        versionCode 101
+        versionName '1.0.1'
+    }
+
+    signingConfigs {
+        release {
+            def ksPath = keystoreProps.getProperty('storeFile', System.getenv('KEYSTORE_FILE') ?: '')
+            if (ksPath) {
+                storeFile file(ksPath)
+                storePassword keystoreProps.getProperty('storePassword', System.getenv('KEYSTORE_PASSWORD') ?: '')
+                keyAlias keystoreProps.getProperty('keyAlias', System.getenv('KEY_ALIAS') ?: '')
+                keyPassword keystoreProps.getProperty('keyPassword', System.getenv('KEY_PASSWORD') ?: '')
+            }
+            enableV1Signing true
+            enableV2Signing true
+            enableV3Signing true
+        }
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled false
+            shrinkResources false
+            def ksPath = keystoreProps.getProperty('storeFile', System.getenv('KEYSTORE_FILE') ?: '')
+            if (ksPath && file(ksPath).exists()) {
+                signingConfig signingConfigs.release
+            }
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+
+    lint {
+        checkReleaseBuilds false
+        abortOnError false
+    }
+}
+
+dependencies {
+    implementation 'org.lsposed.hiddenapibypass:hiddenapibypass:4.3'
+}

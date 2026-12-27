@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">小布解锁助手</string>
+    <string name="a11y_service_label">小布解锁助手 · 助理拦截与音量键引擎</string>
+    <string name="a11y_service_desc">用于免 Root 拦截 ColorOS 长按电源键、小布语音与一键问屏弹窗并自动转接至 Google/Gemini 原生浮层或圈选即搜，并支持零闪烁音量键组合唤起。</string>
+    <string name="tile_voice_label">AI 语音浮层</string>
+    <string name="tile_circle_label">谷歌圈选即搜</string>
+    <string name="shortcut_voice_short">AI 语音</string>
+    <string name="shortcut_voice_long">唤起 AI 语音浮层</string>
+    <string name="shortcut_circle_short">谷歌圈选</string>
+    <string name="shortcut_circle_long">谷歌圈选即搜</string>
+</resources>
