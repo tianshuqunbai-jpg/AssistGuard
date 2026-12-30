@@ -7,6 +7,9 @@ import java.util.LinkedHashSet;
 import java.util.Set;
 
 public final class Prefs {
+    public static final String TARGET_GEMINI_LIVE = "gemini_live";
+    public static final String TARGET_GEMINI_LIVE_SCREEN = "gemini_live_screen";
+    public static final String TARGET_GEMINI_LIVE_VIDEO = "gemini_live_video";
     public static final String TARGET_GOOGLE_VIS = "google_vis";
     public static final String TARGET_CTS = "cts";
     public static final String TARGET_GEMINI_APP = "gemini_app";

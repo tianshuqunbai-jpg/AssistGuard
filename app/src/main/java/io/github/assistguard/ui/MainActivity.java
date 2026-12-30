@@ -278,14 +278,18 @@ public class MainActivity extends Activity implements DiagLog.Listener {
         card1.addView(boxColorOsPermWarn);
 
         LinearLayout fixRow1 = createButtonRow();
-        fixRow1.addView(createActionButton("一键锁定 Google", true, v -> {
+        fixRow1.addView(createActionButton("一键锁定/唤醒 Google", true, v -> {
             if (!AssistantLockGuard.hasWriteSecureSettings(this)) {
                 toast("请先使用下方 ADB 命令完成一次免 Root 授权");
                 return;
             }
-            boolean ok = AssistantLockGuard.enforceLockedAssistant(this, "手动一键锁定");
-            toast(ok ? "已锁定默认数字助理为 Google VIS" : "锁定失败，请查看诊断日志");
-            refreshAllStates();
+            new Thread(() -> {
+                boolean ok = AssistantLockGuard.rebindGoogleVis(getApplicationContext(), "手动一键锁定并唤醒");
+                runOnUiThread(() -> {
+                    toast(ok ? "已锁定并重新唤醒 Google VIS 服务" : "锁定失败，请查看诊断日志");
+                    refreshAllStates();
+                });
+            }, "assistguard-rebind").start();
         }));
         fixRow1.addView(createSpacer(dp(8)));
         fixRow1.addView(createActionButton("一键开启/自愈无障碍", true, v -> {
@@ -312,12 +316,12 @@ public class MainActivity extends Activity implements DiagLog.Listener {
         container.addView(card1);
 
         // Card 2: Instant Test
-        LinearLayout card2 = createCard("2. 立即体验测试 (原生 VIS 直调)");
-        TextView testHint = createHintText("无需 Shizuku 常驻，直接通过 Android 17 VoiceInteractionManagerService 唤起浮层。");
+        LinearLayout card2 = createCard("2. 立即体验测试 (原生 VIS 秒弹悬浮栏 & 圈选)");
+        TextView testHint = createHintText("原生 VIS ~210ms 秒弹 Gemini 底部悬浮栏（自动修复僵死绑定），支持 22ms 谷歌圈选与 Live 屏幕共享。");
         card2.addView(testHint);
 
         LinearLayout testRow = createButtonRow();
-        testRow.addView(createActionButton("测试 AI 语音浮层", true, v ->
+        testRow.addView(createActionButton("测试当前目标 AI", true, v ->
                 VisTriggerEngine.triggerAsync(this, Prefs.getVoiceTarget(this), "主界面测试", false, res ->
                         toast((res.ok ? "成功: " : "失败: ") + res.channel + " (" + res.elapsedMs + "ms)"))));
         testRow.addView(createSpacer(dp(8)));
@@ -325,6 +329,16 @@ public class MainActivity extends Activity implements DiagLog.Listener {
                 VisTriggerEngine.triggerAsync(this, Prefs.TARGET_CTS, "主界面圈选测试", false, res ->
                         toast((res.ok ? "成功: " : "失败: ") + res.channel + " (" + res.elapsedMs + "ms)"))));
         card2.addView(testRow);
+
+        LinearLayout testRow2 = createButtonRow();
+        testRow2.addView(createActionButton("直达 Gemini Live", false, v ->
+                VisTriggerEngine.triggerAsync(this, Prefs.TARGET_GEMINI_LIVE, "主界面Live直达", false, res ->
+                        toast((res.ok ? "已启动: " : "失败: ") + res.channel))));
+        testRow2.addView(createSpacer(dp(8)));
+        testRow2.addView(createActionButton("直达 Live 全屏识别", false, v ->
+                VisTriggerEngine.triggerAsync(this, Prefs.TARGET_GEMINI_LIVE_SCREEN, "主界面Live全屏", false, res ->
+                        toast((res.ok ? "已启动: " : "失败: ") + res.channel))));
+        card2.addView(testRow2);
         container.addView(card2);
 
         // Card 3: Target AI & Anti-Tamper Guard

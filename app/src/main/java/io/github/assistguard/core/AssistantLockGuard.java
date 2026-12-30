@@ -27,6 +27,11 @@ public final class AssistantLockGuard {
     private static final Object LOCK_BREAKER = new Object();
     private static final ArrayDeque<Long> ASSIST_WRITES = new ArrayDeque<>();
     private static final ArrayDeque<Long> A11Y_HEALS = new ArrayDeque<>();
+    private static volatile long suppressObserverUntilUptime = 0L;
+
+    public static boolean isVisRebinding() {
+        return SystemClock.uptimeMillis() < suppressObserverUntilUptime;
+    }
 
     private AssistantLockGuard() {
     }
@@ -179,6 +184,43 @@ public final class AssistantLockGuard {
             return true;
         } catch (Throwable t) {
             DiagLog.err("写入默认助理失败(" + reason + "): " + t.getMessage());
+            return false;
+        }
+    }
+
+    /**
+     * ColorOS 17 can leave VoiceInteractionManagerService stuck in a zombie state
+     * (mBound=true, mService=null) where GsaVoiceInteractionService.onReady() never ran,
+     * causing Google's ENTRYPOINT_SESSION to stay disabled. A brief "" -> target pulse
+     * cleanly rebinds GsaVoiceInteractionService without Root.
+     */
+    public static boolean rebindGoogleVis(Context context, String reason) {
+        DiagLog.init(context);
+        if (!hasWriteSecureSettings(context)) {
+            DiagLog.warn("无法重绑 Google VIS(" + reason + ")：尚未授予 WRITE_SECURE_SETTINGS");
+            return false;
+        }
+        if (!AiTarget.isPackageInstalled(context.getPackageManager(), PKG_GOOGLE)) {
+            DiagLog.warn("未检测到 Google 应用，跳过 VIS 重绑");
+            return false;
+        }
+        String target = resolveGoogleVisComponent(context);
+        suppressObserverUntilUptime = SystemClock.uptimeMillis() + 1200L;
+        try {
+            ContentResolver cr = context.getContentResolver();
+            Settings.Secure.putString(cr, "voice_interaction_service", "");
+            try {
+                Thread.sleep(240L);
+            } catch (InterruptedException ignored) {
+            }
+            Settings.Secure.putString(cr, "assistant", target);
+            Settings.Secure.putString(cr, "voice_interaction_service", target);
+            Settings.Secure.putInt(cr, "assist_structure_enabled", 1);
+            Settings.Secure.putInt(cr, "assist_screenshot_enabled", 1);
+            DiagLog.ok("[VIS唤醒重绑] " + reason + " -> 已重绑 GsaVoiceInteractionService");
+            return true;
+        } catch (Throwable t) {
+            DiagLog.err("重绑 Google VIS 失败(" + reason + "): " + t.getMessage());
             return false;
         }
     }

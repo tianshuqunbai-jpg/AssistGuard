@@ -74,6 +74,14 @@
                 <action android:name="io.github.assistguard.ACTION_CIRCLE" />
                 <category android:name="android.intent.category.DEFAULT" />
             </intent-filter>
+            <intent-filter>
+                <action android:name="io.github.assistguard.ACTION_LIVE" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="io.github.assistguard.ACTION_LIVE_SCREEN" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
         </activity>
 
         <service

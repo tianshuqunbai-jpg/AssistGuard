@@ -155,7 +155,7 @@ public class GuardForegroundService extends Service {
                 || Settings.Secure.ACCESSIBILITY_ENABLED.equals(key);
 
         if (isAssistKey && Prefs.isAntiTamperLock(this) && AssistantLockGuard.hasWriteSecureSettings(this)) {
-            if (!AssistantLockGuard.isGoogleVisLocked(this)) {
+            if (!AssistantLockGuard.isVisRebinding() && !AssistantLockGuard.isGoogleVisLocked(this)) {
                 AssistantLockGuard.enforceLockedAssistant(this, "实时防篡改拦截(" + key + ")");
                 updateNotification();
             }

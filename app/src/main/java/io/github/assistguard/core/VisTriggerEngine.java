@@ -10,6 +10,7 @@ import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
 import android.content.pm.ResolveInfo;
 import android.media.AudioAttributes;
+import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
@@ -60,7 +61,7 @@ public final class VisTriggerEngine {
     });
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
     private static volatile boolean bypassDone = false;
-    private static volatile boolean visVoiceBlockedByGsa = false;
+    private static volatile long lastVisRebindUptimeMs = 0L;
     private static volatile long lastTriggerUptimeMs = 0L;
 
     private VisTriggerEngine() {
@@ -107,6 +108,15 @@ public final class VisTriggerEngine {
         }
 
         AiTarget target = AiTarget.find(targetId);
+        if (Prefs.TARGET_GEMINI_LIVE.equals(target.id)) {
+            return runGeminiLiveFlow(context, target, AssistAccessibilityService.LIVE_MODE_VOICE, source, fromBackground, start);
+        }
+        if (Prefs.TARGET_GEMINI_LIVE_SCREEN.equals(target.id)) {
+            return runGeminiLiveFlow(context, target, AssistAccessibilityService.LIVE_MODE_SCREEN, source, fromBackground, start);
+        }
+        if (Prefs.TARGET_GEMINI_LIVE_VIDEO.equals(target.id)) {
+            return runGeminiLiveFlow(context, target, AssistAccessibilityService.LIVE_MODE_VIDEO, source, fromBackground, start);
+        }
         if (Prefs.TARGET_GOOGLE_VIS.equals(target.id)) {
             return runGoogleVoiceOverlay(context, target, source, fromBackground, start);
         }
@@ -116,29 +126,27 @@ public final class VisTriggerEngine {
         return runThirdPartyTarget(context, target, source, fromBackground, start);
     }
 
-    private static TriggerResult runGoogleVoiceOverlay(Context context, AiTarget target,
-                                                       String source, boolean fromBackground, long startMs) {
+    private static TriggerResult runGeminiLiveFlow(Context context, AiTarget target, int liveMode,
+                                                   String source, boolean fromBackground, long startMs) {
         StringBuilder sb = new StringBuilder();
-        ensureGoogleVisReady(context, sb);
+        if (!AiTarget.isPackageInstalled(context.getPackageManager(), AssistantLockGuard.PKG_GOOGLE)) {
+            sb.append("未安装 Google 应用; ");
+            return finish(false, source, target.shortName, "未安装 Google/Gemini", sb, startMs);
+        }
 
-        if (!visVoiceBlockedByGsa) {
-            boolean wasMainFocused = MainActivity.isMainWindowFocused();
-            if (tryVisSessionWithRetry(false, 2, sb)) {
-                try {
-                    Thread.sleep(340L);
-                } catch (InterruptedException ignored) {
-                }
-                boolean overlayShown = AssistAccessibilityService.isRunning()
-                        ? AssistAccessibilityService.hasVisibleGoogleWindow()
-                        : (!wasMainFocused || !MainActivity.isMainWindowFocused());
-                if (overlayShown) {
-                    return finish(true, source, target.shortName, "VIS 原生语音浮层", sb, startMs);
-                }
-                visVoiceBlockedByGsa = true;
-                sb.append("VIS被Google国行SIM策略静默拦截(ENTRYPOINT_SESSION disabled)->自动切换Gemini; ");
-            }
+        if (AssistAccessibilityService.isRunning()) {
+            AssistAccessibilityService.armGeminiLiveFlow(liveMode);
+            sb.append("已武装Live直达状态机(mode=").append(liveMode).append("); ");
         } else {
-            sb.append("已记忆国行SIM直达Gemini(0ms跳过被拒VIS); ");
+            sb.append("无障碍未运行(仅打开Gemini主界面); ");
+        }
+
+        // Open Gemini zero-state ("我们重点关注什么？") where the "打开 Gemini Live" button is always present
+        Intent zeroStateIntent = new Intent(Intent.ACTION_VIEW, Uri.parse("https://gemini.google.com/app"))
+                .setPackage(AssistantLockGuard.PKG_GOOGLE);
+        if (launchActivityRobust(context, zeroStateIntent, AssistantLockGuard.PKG_GOOGLE,
+                fromBackground, "GeminiZeroState", sb)) {
+            return finish(true, source, target.shortName, target.shortName + " 直达", sb, startMs);
         }
 
         Intent bardIntent = new Intent(Intent.ACTION_MAIN)
@@ -149,7 +157,53 @@ public final class VisTriggerEngine {
         if (AiTarget.isPackageInstalled(context.getPackageManager(), "com.google.android.apps.bard")
                 && launchActivityRobust(context, bardIntent, "com.google.android.apps.bard",
                 fromBackground, "GeminiBard", sb)) {
-            return finish(true, source, target.shortName, "Gemini 直达 (国行适配)", sb, startMs);
+            return finish(true, source, target.shortName, target.shortName + " (Bard兜底)", sb, startMs);
+        }
+        return finish(false, source, target.shortName, "无法打开 Gemini", sb, startMs);
+    }
+
+    private static TriggerResult runGoogleVoiceOverlay(Context context, AiTarget target,
+                                                       String source, boolean fromBackground, long startMs) {
+        StringBuilder sb = new StringBuilder();
+        ensureGoogleVisReady(context, sb);
+
+        boolean wasMainFocused = MainActivity.isMainWindowFocused();
+        long firstCallAt = SystemClock.uptimeMillis();
+        if (tryVisSessionWithRetry(false, 2, sb)) {
+            if (waitForGoogleOverlay(firstCallAt, wasMainFocused, 700L)) {
+                return finish(true, source, target.shortName, "VIS 原生底部悬浮栏 (Floaty)", sb, startMs);
+            }
+            sb.append("首次VIS未弹浮层(疑mService=null僵死); ");
+        }
+
+        // Self-heal ColorOS zombie VIS binding (mBound=true, mService=null) automatically
+        long now = SystemClock.uptimeMillis();
+        if (AssistantLockGuard.hasWriteSecureSettings(context) && (now - lastVisRebindUptimeMs > 25_000L)) {
+            lastVisRebindUptimeMs = now;
+            if (AssistantLockGuard.rebindGoogleVis(context, "触发自愈重绑")) {
+                sb.append("自动重绑VIS唤醒; ");
+                try {
+                    Thread.sleep(380L);
+                } catch (InterruptedException ignored) {
+                }
+                long retryCallAt = SystemClock.uptimeMillis();
+                if (tryVisSessionWithRetry(false, 2, sb)
+                        && waitForGoogleOverlay(retryCallAt, wasMainFocused, 800L)) {
+                    return finish(true, source, target.shortName, "VIS 原生底部悬浮栏 (重绑自愈)", sb, startMs);
+                }
+                sb.append("重绑后VIS仍未弹浮层->降级Gemini; ");
+            }
+        }
+
+        Intent bardIntent = new Intent(Intent.ACTION_MAIN)
+                .addCategory(Intent.CATEGORY_LAUNCHER)
+                .setComponent(new ComponentName(
+                        "com.google.android.apps.bard",
+                        "com.google.android.apps.bard.shellapp.BardEntryPointActivity"));
+        if (AiTarget.isPackageInstalled(context.getPackageManager(), "com.google.android.apps.bard")
+                && launchActivityRobust(context, bardIntent, "com.google.android.apps.bard",
+                fromBackground, "GeminiBard", sb)) {
+            return finish(true, source, target.shortName, "Gemini 主页兜底", sb, startMs);
         }
 
         Intent handsFreeIntent = new Intent("android.intent.action.VOICE_COMMAND")
@@ -168,6 +222,27 @@ public final class VisTriggerEngine {
             return finish(true, source, target.shortName, "Google Voice Intent 兜底", sb, startMs);
         }
         return finish(false, source, target.shortName, "全部通道失败", sb, startMs);
+    }
+
+    private static boolean waitForGoogleOverlay(long callStartUptime, boolean wasMainFocused, long timeoutMs) {
+        long deadline = SystemClock.uptimeMillis() + timeoutMs;
+        boolean a11yRunning = AssistAccessibilityService.isRunning();
+        while (SystemClock.uptimeMillis() < deadline) {
+            if (a11yRunning) {
+                if (AssistAccessibilityService.hasGoogleOverlayAppearedSince(callStartUptime)) {
+                    return true;
+                }
+            } else if (wasMainFocused && !MainActivity.isMainWindowFocused()) {
+                return true;
+            }
+            try {
+                Thread.sleep(45L);
+            } catch (InterruptedException ignored) {
+                break;
+            }
+        }
+        // If accessibility service isn't running and trigger came from background, trust VIS_Direct=true
+        return !a11yRunning && !wasMainFocused;
     }
 
     private static TriggerResult runCircleToSearch(Context context, AiTarget target,

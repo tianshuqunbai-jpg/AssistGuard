@@ -79,9 +79,21 @@ public class AssistAccessibilityService extends AccessibilityService {
     private static final long SCREEN_COOLDOWN_MS = 800L;
     private static final long SCREEN_TRANSITION_SUPPRESS_MS = 1500L;
 
+    public static final int LIVE_MODE_NONE = 0;
+    public static final int LIVE_MODE_VOICE = 1;
+    public static final int LIVE_MODE_SCREEN = 2;
+    public static final int LIVE_MODE_VIDEO = 3;
+
     private static volatile AssistAccessibilityService instance;
     private static volatile long captureUntilUptimeMs = 0L;
     private static volatile CaptureCallback captureCallback = null;
+    private static volatile long lastGoogleEventUptimeMs = 0L;
+
+    // One-shot Gemini Live / Live Screen / Live Video auto-navigator (active only for a few seconds after trigger)
+    private volatile int pendingLiveMode = LIVE_MODE_NONE;
+    private volatile long liveFlowDeadlineUptime = 0L;
+    private volatile long liveLastClickUptime = 0L;
+    private volatile boolean liveOpenedAttachMenu = false;
 
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private final ExecutorService audioExec = Executors.newSingleThreadExecutor(r -> {
@@ -114,11 +126,314 @@ public class AssistAccessibilityService extends AccessibilityService {
     private final Runnable comboRunnable = this::fireVolumeCombo;
     private final Runnable volUpLongRunnable = this::fireVolUpLong;
     private final Runnable volDownLongRunnable = this::fireVolDownLong;
+    private final Runnable liveFlowTickRunnable = this::stepGeminiLiveFlow;
 
     private BroadcastReceiver screenReceiver;
 
     public static boolean isRunning() {
         return instance != null;
+    }
+
+    public static void armGeminiLiveFlow(int mode) {
+        AssistAccessibilityService svc = instance;
+        if (svc == null || mode == LIVE_MODE_NONE) {
+            return;
+        }
+        svc.mainHandler.post(() -> {
+            svc.pendingLiveMode = mode;
+            svc.liveFlowDeadlineUptime = SystemClock.uptimeMillis() + (mode == LIVE_MODE_SCREEN ? 6500L : 5200L);
+            svc.liveLastClickUptime = 0L;
+            svc.liveOpenedAttachMenu = false;
+            svc.mainHandler.removeCallbacks(svc.liveFlowTickRunnable);
+            svc.mainHandler.postDelayed(svc.liveFlowTickRunnable, 220L);
+        });
+    }
+
+    private void disarmGeminiLiveFlow() {
+        pendingLiveMode = LIVE_MODE_NONE;
+        liveFlowDeadlineUptime = 0L;
+        liveLastClickUptime = 0L;
+        liveOpenedAttachMenu = false;
+        mainHandler.removeCallbacks(liveFlowTickRunnable);
+    }
+
+    private void stepGeminiLiveFlow() {
+        int mode = pendingLiveMode;
+        if (mode == LIVE_MODE_NONE) {
+            return;
+        }
+        long now = SystemClock.uptimeMillis();
+        if (now >= liveFlowDeadlineUptime) {
+            DiagLog.warn("[Live直达] 超时未找到目标按钮，已自动结束状态机");
+            disarmGeminiLiveFlow();
+            return;
+        }
+
+        try {
+            // Safety boundary: if Android's SystemUI MediaProjection consent dialog appeared, STOP immediately
+            // and let the user confirm "开始" themselves.
+            if (isSystemScreenShareDialogVisible()) {
+                DiagLog.ok("[Live直达] 已到达系统全屏共享授权框，请点击「开始」");
+                disarmGeminiLiveFlow();
+                return;
+            }
+
+            List<AccessibilityNodeInfo> googleRoots = findAllGoogleRoots();
+            if (googleRoots.isEmpty()) {
+                mainHandler.postDelayed(liveFlowTickRunnable, 140L);
+                return;
+            }
+
+            try {
+                boolean inLiveMode = containsInAnyRoot(googleRoots,
+                        "结束 Live 模式", "End Live", "结束实时模式", "开启/关闭摄像头", "Turn on camera", "Turn off camera")
+                        || containsInAnyRoot(googleRoots, "屏幕共享", "共享屏幕", "Share screen");
+
+                if (!inLiveMode) {
+                    if (now - liveLastClickUptime >= 450L) {
+                        AccessibilityNodeInfo liveBtn = findClickableInAnyRoot(googleRoots,
+                                "打开 Gemini Live", "Open Gemini Live", "Start Gemini Live", "Talk Live with Gemini");
+                        if (liveBtn != null) {
+                            boolean clicked = liveBtn.performAction(AccessibilityNodeInfo.ACTION_CLICK);
+                            liveBtn.recycle();
+                            liveLastClickUptime = now;
+                            DiagLog.ok("[Live直达] 自动点击「打开 Gemini Live」(" + clicked + ")");
+                        }
+                    }
+                    mainHandler.postDelayed(liveFlowTickRunnable, 160L);
+                    return;
+                }
+
+                // We are now inside Gemini Live!
+                if (mode == LIVE_MODE_VOICE) {
+                    DiagLog.ok("[Live直达] 已成功进入 Gemini Live 实时语音模式");
+                    disarmGeminiLiveFlow();
+                    return;
+                }
+
+                if (mode == LIVE_MODE_VIDEO) {
+                    AccessibilityNodeInfo camBtn = findClickableInAnyRoot(googleRoots,
+                            "开启/关闭摄像头", "Turn on camera", "Turn on video", "Share camera");
+                    if (camBtn != null) {
+                        boolean alreadyOn = camBtn.isChecked();
+                        if (!alreadyOn) {
+                            boolean clicked = camBtn.performAction(AccessibilityNodeInfo.ACTION_CLICK);
+                            DiagLog.ok("[Live直达] 已自动点击「开启摄像头」(" + clicked + ")");
+                        } else {
+                            DiagLog.ok("[Live直达] 摄像头已处于开启状态");
+                        }
+                        camBtn.recycle();
+                        disarmGeminiLiveFlow();
+                        return;
+                    }
+                    mainHandler.postDelayed(liveFlowTickRunnable, 150L);
+                    return;
+                }
+
+                if (mode == LIVE_MODE_SCREEN) {
+                    // Check all Google windows (BottomSheet may live in its own dialog window) for "屏幕共享" / "Share screen"
+                    AccessibilityNodeInfo shareBtn = findClickableInAnyRoot(googleRoots,
+                            "屏幕共享", "共享屏幕", "Share screen");
+                    if (shareBtn != null) {
+                        boolean clicked = shareBtn.performAction(AccessibilityNodeInfo.ACTION_CLICK);
+                        shareBtn.recycle();
+                        DiagLog.ok("[Live直达] 已自动点击「屏幕共享」(" + clicked + ")，等待系统确认框");
+                        disarmGeminiLiveFlow();
+                        return;
+                    }
+
+                    // Otherwise tap "+" ("添加附件" / "Add attachment") once
+                    if (!liveOpenedAttachMenu && now - liveLastClickUptime >= 380L) {
+                        AccessibilityNodeInfo attachBtn = findClickableInAnyRoot(googleRoots,
+                                "添加附件", "Add attachment", "Add files", "Attach");
+                        if (attachBtn != null) {
+                            boolean clicked = attachBtn.performAction(AccessibilityNodeInfo.ACTION_CLICK);
+                            attachBtn.recycle();
+                            liveOpenedAttachMenu = true;
+                            liveLastClickUptime = now;
+                            DiagLog.ok("[Live直达] 已点击「添加附件」展开屏幕共享菜单(" + clicked + ")");
+                        }
+                    }
+                    mainHandler.postDelayed(liveFlowTickRunnable, 150L);
+                }
+            } finally {
+                for (AccessibilityNodeInfo r : googleRoots) {
+                    try {
+                        r.recycle();
+                    } catch (Throwable ignored) {
+                    }
+                }
+            }
+        } catch (Throwable t) {
+            DiagLog.warn("[Live直达] 遍历节点异常: " + t.getClass().getSimpleName());
+            mainHandler.postDelayed(liveFlowTickRunnable, 180L);
+        }
+    }
+
+    private boolean isSystemScreenShareDialogVisible() {
+        try {
+            List<AccessibilityWindowInfo> windows = getWindows();
+            if (windows != null) {
+                for (AccessibilityWindowInfo w : windows) {
+                    if (w == null) {
+                        continue;
+                    }
+                    AccessibilityNodeInfo root = w.getRoot();
+                    if (root != null) {
+                        CharSequence p = root.getPackageName();
+                        String pkg = p != null ? p.toString() : "";
+                        boolean isDialog = "com.android.systemui".equals(pkg)
+                                && containsNodeDescOrText(root, "录制或投放", "Start recording or casting", "整个屏幕", "Entire screen");
+                        root.recycle();
+                        if (isDialog) {
+                            return true;
+                        }
+                    }
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        return false;
+    }
+
+    private List<AccessibilityNodeInfo> findAllGoogleRoots() {
+        List<AccessibilityNodeInfo> out = new java.util.ArrayList<>();
+        try {
+            List<AccessibilityWindowInfo> windows = getWindows();
+            if (windows != null) {
+                for (AccessibilityWindowInfo w : windows) {
+                    if (w == null) {
+                        continue;
+                    }
+                    AccessibilityNodeInfo root = w.getRoot();
+                    if (root != null) {
+                        CharSequence p = root.getPackageName();
+                        String pkg = p != null ? p.toString() : "";
+                        if ("com.google.android.googlequicksearchbox".equals(pkg)
+                                || "com.google.android.apps.bard".equals(pkg)) {
+                            out.add(root);
+                        } else {
+                            root.recycle();
+                        }
+                    }
+                }
+            }
+            if (out.isEmpty()) {
+                AccessibilityNodeInfo active = getRootInActiveWindow();
+                if (active != null) {
+                    CharSequence p = active.getPackageName();
+                    String pkg = p != null ? p.toString() : "";
+                    if ("com.google.android.googlequicksearchbox".equals(pkg)
+                            || "com.google.android.apps.bard".equals(pkg)) {
+                        out.add(active);
+                    } else {
+                        active.recycle();
+                    }
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        return out;
+    }
+
+    private boolean containsInAnyRoot(List<AccessibilityNodeInfo> roots, String... needles) {
+        for (AccessibilityNodeInfo root : roots) {
+            if (containsNodeDescOrText(root, needles)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private AccessibilityNodeInfo findClickableInAnyRoot(List<AccessibilityNodeInfo> roots, String... needles) {
+        for (AccessibilityNodeInfo root : roots) {
+            AccessibilityNodeInfo found = findClickableByDescOrText(root, needles);
+            if (found != null) {
+                return found;
+            }
+        }
+        return null;
+    }
+
+    private boolean containsNodeDescOrText(AccessibilityNodeInfo root, String... needles) {
+        AccessibilityNodeInfo found = findRawNodeByDescOrText(root, needles);
+        if (found != null) {
+            if (found != root) {
+                found.recycle();
+            }
+            return true;
+        }
+        return false;
+    }
+
+    private AccessibilityNodeInfo findClickableByDescOrText(AccessibilityNodeInfo root, String... needles) {
+        AccessibilityNodeInfo match = findRawNodeByDescOrText(root, needles);
+        if (match == null) {
+            return null;
+        }
+        if (match.isClickable()) {
+            return match;
+        }
+        AccessibilityNodeInfo cur = match;
+        for (int depth = 0; depth < 4; depth++) {
+            AccessibilityNodeInfo parent = cur.getParent();
+            if (cur != root) {
+                cur.recycle();
+            }
+            if (parent == null) {
+                return null;
+            }
+            if (parent.isClickable()) {
+                return parent;
+            }
+            cur = parent;
+        }
+        if (cur != root) {
+            cur.recycle();
+        }
+        return null;
+    }
+
+    private AccessibilityNodeInfo findRawNodeByDescOrText(AccessibilityNodeInfo node, String... needles) {
+        if (node == null) {
+            return null;
+        }
+        CharSequence desc = node.getContentDescription();
+        CharSequence text = node.getText();
+        String dStr = desc != null ? desc.toString() : "";
+        String tStr = text != null ? text.toString() : "";
+        for (String needle : needles) {
+            if (needle == null || needle.isEmpty()) {
+                continue;
+            }
+            if ((!dStr.isEmpty() && dStr.toLowerCase().contains(needle.toLowerCase()))
+                    || (!tStr.isEmpty() && tStr.toLowerCase().contains(needle.toLowerCase()))) {
+                return node;
+            }
+        }
+        int count = node.getChildCount();
+        for (int i = 0; i < count; i++) {
+            AccessibilityNodeInfo child = node.getChild(i);
+            if (child == null) {
+                continue;
+            }
+            AccessibilityNodeInfo res = findRawNodeByDescOrText(child, needles);
+            if (res != null) {
+                if (res != child) {
+                    child.recycle();
+                }
+                return res;
+            }
+            child.recycle();
+        }
+        return null;
+    }
+
+    public static boolean hasGoogleOverlayAppearedSince(long sinceUptimeMs) {
+        if (lastGoogleEventUptimeMs >= sinceUptimeMs) {
+            return true;
+        }
+        return hasVisibleGoogleWindow();
     }
 
     public static boolean hasVisibleGoogleWindow() {
@@ -143,6 +458,16 @@ public class AssistAccessibilityService extends AccessibilityService {
                             return true;
                         }
                     }
+                }
+            }
+            AccessibilityNodeInfo active = svc.getRootInActiveWindow();
+            if (active != null) {
+                CharSequence p = active.getPackageName();
+                String pkg = p != null ? p.toString() : "";
+                active.recycle();
+                if ("com.google.android.googlequicksearchbox".equals(pkg)
+                        || "com.google.android.apps.bard".equals(pkg)) {
+                    return true;
                 }
             }
         } catch (Throwable ignored) {
@@ -198,6 +523,12 @@ public class AssistAccessibilityService extends AccessibilityService {
         String cls = event.getClassName() != null ? event.getClassName().toString() : "";
         if (!pkg.isEmpty()) {
             lastActivePackage = pkg;
+            if ("com.google.android.googlequicksearchbox".equals(pkg)
+                    || "com.google.android.apps.bard".equals(pkg)) {
+                lastGoogleEventUptimeMs = SystemClock.uptimeMillis();
+            }
+        } else if (event.getEventType() == AccessibilityEvent.TYPE_WINDOWS_CHANGED && hasVisibleGoogleWindow()) {
+            lastGoogleEventUptimeMs = SystemClock.uptimeMillis();
         }
 
         // Handle 15s live package capture tool
@@ -212,6 +543,14 @@ public class AssistAccessibilityService extends AccessibilityService {
                 mainHandler.post(() -> cb.onCaptured(pkg, cls));
                 return;
             }
+        }
+
+        if (pendingLiveMode != LIVE_MODE_NONE
+                && ("com.google.android.googlequicksearchbox".equals(pkg)
+                || "com.google.android.apps.bard".equals(pkg)
+                || "com.android.systemui".equals(pkg))) {
+            mainHandler.removeCallbacks(liveFlowTickRunnable);
+            mainHandler.postDelayed(liveFlowTickRunnable, 120L);
         }
 
         if (!Prefs.isInterceptXiaobuVoice(this) && !Prefs.isInterceptXiaobuScreen(this)) {

@@ -14,10 +14,12 @@
    - 系统 OTA 更新或小布试图劫持默认数字助理时毫秒级自动夺回 `GsaVoiceInteractionService`，不丢屏幕上下文与截图授权。
 2. **对抗 ColorOS 17 重启自动关闭侧载无障碍**
    - 针对 ColorOS 17 `OplusRiskAccessibilityController` 在重启解锁后 1 秒关停侧载无障碍服务的机制，内置 `isAccessibilityTool="true"`、`ContentObserver` 实时监听，以及 `BootHealReceiver` 开机解锁 `+0.5s / +1.8s / +4.0s` 三段阶梯自愈（自动保留其它已启用的无障碍服务，带熔断保护）。
-3. **22ms 原生谷歌圈选即搜（Circle to Search）**
-   - 无需 Shizuku 常驻、无需 Root，直接通过 `HiddenApiBypass` 调用 Android `IVoiceInteractionManagerService.showSessionFromSession` 拉起原生全屏彩光圈选浮层。
-4. **国行 SIM 卡 Gemini 自动兜底 + 多 AI 悬浮助理支持**
-   - 自动识别国行 SIM 卡下 Google App 静默拒收 `ENTRYPOINT_SESSION` 的情况，首次自动切换至 **Gemini 极速直达**，后续触发 0ms 跳过等待；同时支持 **Claude / Grok 悬浮助理**、ChatGPT、DeepSeek 等目标切换。
+3. **~350ms 原生 VIS 直达 Gemini 底部悬浮栏（`FloatyActivity`）+ 僵死自愈**
+   - 深度修复 ColorOS 17 容易将 `GsaVoiceInteractionService` 卡死在 `mBound=true, mService=null` 僵死状态导致 `ENTRYPOINT_SESSION` 失效的问题：触发异常时自动执行免 Root `240ms` 重绑脉冲唤醒服务（支持首页「一键锁定/唤醒 Google」手动唤醒）。
+   - 直接通过原生 `IVoiceInteractionManagerService.showSessionFromSession` 在当前界面下方 **~350ms 秒弹 `[ + 问问 Gemini 🎤 Live ]` 底部悬浮栏**（自带自动收音与当前屏幕圈选提问），不跳全屏 App；点击右侧 Live 图标切后台即可缩为原生常驻悬浮球（`LrLive FAB`）。
+4. **22ms 原生谷歌圈选即搜（Circle to Search）与 Gemini Live 快捷直达**
+   - 无需 Shizuku 常驻、无需 Root，22ms 直接拉起原生全屏彩光圈选浮层。
+   - 额外内置 **Gemini Live 实时语音**、**Live 全屏屏幕识别**、**Live 摄像头视觉识别** 一键自动直达入口（在系统录屏授权框前自动停下交由用户确认），同时支持 **Claude / Grok 悬浮助理**、ChatGPT、DeepSeek 等目标切换。
 5. **长按电源键 / 语音唤醒 / 小布问屏拦截转接**
    - **不要冻结小布助手**：保持小布可唤起状态，检测到小布语音浮窗时自动返回关闭 + `35ms` `AudioFocusRequest` 抢占释放麦克风 + 转接至所选 AI。
    - 原生适配 ColorOS 17 一键问屏 / 识屏包名（`com.oplus.viewtalk`、`com.coloros.colordirectservice`、`com.coloros.ocrscanner`、`com.coloros.baseocrscanner`），严格排除 `com.oplus.screenshot` 与 `com.oplus.screenrecorder`，绝不影响三指截屏与录屏。
@@ -26,7 +28,7 @@
    - **音量+ 与 音量- 同按**：零闪烁直达目标 AI。
    - **长按音量+（0.42s）**：零闪烁 22ms 唤起原生谷歌圈选即搜（短按仍正常调高音量）。
    - 提供控制中心快捷磁贴、应用长按快捷方式及守护通知栏快捷按钮。
-7. **极致轻量**：无冗余三方框架依赖，正式签名安装包仅约 **117 KB**。
+7. **极致轻量**：无冗余三方框架依赖，正式签名安装包仅约 **133 KB**。
 
 ---
 
@@ -35,7 +37,7 @@
 > **注意**：不建议在免 Root 环境下冻结或卸载小布助手（`com.heytap.speechassist`），否则 ColorOS 17 硬编码的长按电源键将彻底无响应。
 
 ### 1. 安装 APK
-在 [Releases](../../releases) 下载最新的 `AssistGuard-v1.0.1.apk` 并安装到手机。
+在 [Releases](../../releases) 下载最新的 `AssistGuard-v1.2.0.apk` 并安装到手机。
 
 ### 2. ColorOS 17 免 Root 一次性 ADB 授权（重启与 OTA 更新永久保留）
 
